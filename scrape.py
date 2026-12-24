@@ -10,6 +10,9 @@ from config import SITE_URL, QUEUES
 # перша/друга половина години: 0 — світло є, 10 — перемикання, 1 — вимкнення.
 HOUR_RE = re.compile(r"^(\d{2}):00\s*-\s*(\d+)/(\d+)$")
 
+# Так сайт пише, коли відключень за адресою взагалі немає (карток із графіком тоді не буде).
+NO_SCHEDULE_TEXT = "не застосовуються графіки погодинних вимкнень"
+
 
 def _pick(page: Page, container_id: str, text: str):
     box = page.locator(f"#{container_id}")
@@ -58,10 +61,16 @@ def fetch_all():
             _pick(page, "city", q["city"])
             _pick(page, "street", q["street"])
             _pick(page, "building", q["building"])
-            page.get_by_text("Знайти", exact=True).click()
-            page.locator(".queue-card").first.wait_for(timeout=30000)
-            page.wait_for_timeout(1500)  # друга картка (на завтра) може з'явитися трохи пізніше
+            # чекаємо, поки сайт сам отримає графік: якщо його сервер відповів помилкою, це не «відключень немає»
+            with page.expect_response(lambda r: "/a_gpv_g" in r.url and r.request.method == "GET", timeout=30000) as resp:
+                page.get_by_text("Знайти", exact=True).click()
+            if not resp.value.ok:
+                raise RuntimeError(f"Сайт обленерго не віддав графік: помилка {resp.value.status}")
+            page.locator(".queue-card").or_(page.get_by_text(NO_SCHEDULE_TEXT)).first.wait_for(timeout=30000)
+            page.wait_for_timeout(1500)  # картки (зокрема на завтра) можуть з'явитися трохи пізніше
             cards = _read_cards(page)
+            if not cards:
+                print(f"Черга {q['queue']}: на сайті зараз немає графіка відключень")
             for date, card in cards.items():
                 if card["queue"] != q["queue"]:
                     raise RuntimeError(
